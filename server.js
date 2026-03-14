@@ -76,7 +76,7 @@ app.get('/api/industries', (req, res) => {
 });
 
 // 文件上传
-app.post('/api/upload', upload.single('file'), (req, res) => {
+app.post('/api/upload', upload.single('file'), async (req, res) => {
   try {
     if (!req.file) return res.status(400).json({ error: '没有文件上传' });
     
@@ -84,7 +84,7 @@ app.post('/api/upload', upload.single('file'), (req, res) => {
     const savedPath = fileService.saveUpload(req.file.buffer, req.file.originalname);
     
     // 提取内容
-    const content = fileService.extractContent(savedPath);
+    const content = await fileService.extractContent(savedPath);
     
     res.json({ success: true, path: savedPath, content: content || '' });
   } catch (e) {

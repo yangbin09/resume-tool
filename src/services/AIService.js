@@ -4,6 +4,9 @@
 
 const { ConfigManager } = require('../patterns/singleton/ConfigManager');
 
+const MAX_RESUME_CONTENT_LENGTH = 3000;
+const MAX_RETRY_TIMES = 3;
+
 class AIService {
   constructor() {
     this.config = new ConfigManager();
@@ -13,6 +16,31 @@ class AIService {
 
   get configData() {
     return this.config.get('ai') || {};
+  }
+
+  truncateText(text, maxLength = MAX_RESUME_CONTENT_LENGTH) {
+    const normalized = typeof text === 'string' ? text : String(text || '');
+    if (normalized.length <= maxLength) {
+      return { text: normalized, truncated: false, originalLength: normalized.length };
+    }
+    return {
+      text: normalized.slice(0, maxLength),
+      truncated: true,
+      originalLength: normalized.length
+    };
+  }
+
+  isRetryableRequestError(error) {
+    const code = error?.code || '';
+    const message = (error?.message || '').toLowerCase();
+    const retryableCodes = ['ECONNRESET', 'ETIMEDOUT', 'ECONNABORTED', 'ERR_NETWORK'];
+    const retryableKeywords = ['aborted', 'terminated', 'socket hang up', 'timeout', 'network error'];
+    if (retryableCodes.includes(code)) return true;
+    return retryableKeywords.some(keyword => message.includes(keyword));
+  }
+
+  sleep(ms) {
+    return new Promise(resolve => setTimeout(resolve, ms));
   }
 
   /**
@@ -27,16 +55,21 @@ class AIService {
     
     const template = templates[templateId] || templates[1];
     const industryConfig = industries[industry.toUpperCase()] || industries['IT'];
+    const { text: safeContent, truncated, originalLength } = this.truncateText(content);
+    const truncationHint = truncated
+      ? `\n补充说明：原始简历内容共 ${originalLength} 字符，输入过长已自动截断为前 ${safeContent.length} 字符。`
+      : '';
     
     const prompt = `${industryConfig.prompt}
 
 请优化以下简历内容。
 
 ## 重要要求
-1. 项目经验必须非常详细，每个项目至少300字
-2. 包含：项目背景、技术栈、具体工作内容、成果（用数据量化）
-3. 工作经历也要详细展开，用数据说话
-4. 个人优势要突出核心竞争力
+1. 项目经验写 80-120 字，突出背景、职责、成果
+2. 工作经历每条不超过 2 条要点，每条 40-80 字
+3. 优先保留可量化成果和关键词
+4. 个人优势保持 2-3 句，避免空话
+5. 总输出控制在 1200 字以内
 
 ## 输出格式（JSON）
 {
@@ -49,9 +82,10 @@ class AIService {
 }
 
 注意：不要出现"AI"、"优化"等字样。只返回JSON。
+${truncationHint}
 
 简历内容：
-${content}`;
+${safeContent}`;
 
     return await this.callAI(prompt, true);
   }
@@ -63,6 +97,10 @@ ${content}`;
     const industry = options.industry || 'IT';
     const industries = require('../../utils/industries');
     const industryConfig = industries[industry.toUpperCase()] || industries['IT'];
+    const { text: safeContent, truncated, originalLength } = this.truncateText(content);
+    const truncationHint = truncated
+      ? `\n补充说明：原始简历内容共 ${originalLength} 字符，输入过长已自动截断为前 ${safeContent.length} 字符。`
+      : '';
     
     const prompt = `你是专业的简历诊断师。请分析以下简历的问题并给出诊断报告。
 
@@ -74,6 +112,7 @@ ${industryConfig.prompt}
 2. 评估内容质量（是否具体、是否有数据支撑）
 3. 找出问题并给出改进建议
 4. 给出总分（0-100）
+5. 总输出控制在 1000 字以内
 
 ## 输出格式（JSON）
 {
@@ -85,9 +124,10 @@ ${industryConfig.prompt}
     {"area": "内容", "issue": "问题描述", "suggestion": "改进建议"}
   ]
 }
+${truncationHint}
 
 简历内容：
-${content}`;
+${safeContent}`;
 
     return await this.callAI(prompt, true);
   }
@@ -164,57 +204,100 @@ ${content}`;
    */
   async callAI(prompt, expectJson = true) {
     const { apiKey, baseUrl, model } = this.configData;
+    const resolvedBaseUrl = (baseUrl || 'https://api.deepseek.com').replace(/\/+$/, '');
     
     if (!apiKey) {
+      console.error('[AIService] Error: API Key 未配置');
       throw new Error('AI API Key 未配置');
     }
 
-    try {
-      const response = await fetch(`${baseUrl}/v1/chat/completions`, {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          'Authorization': `Bearer ${apiKey}`
-        },
-        body: JSON.stringify({
+    console.log(`[AIService] 准备调用 AI，URL: ${resolvedBaseUrl}/v1/chat/completions`);
+    console.log(`[AIService] 使用模型: ${model || 'deepseek-chat'}`);
+    console.log(`[AIService] Prompt 长度: ${prompt.length} 字符`);
+
+    for (let attempt = 0; attempt <= MAX_RETRY_TIMES; attempt++) {
+      try {
+        const payload = {
           model: model || 'deepseek-chat',
           messages: [
             { role: 'system', content: '你是一个专业的简历优化师和诊断师。' },
             { role: 'user', content: prompt }
           ],
           temperature: 0.7,
+          max_tokens: expectJson ? 900 : 600,
           stream: false
-        })
-      });
+        };
+        
+        console.log(`[AIService] 发送请求...`);
+        const controller = new AbortController();
+        const timeoutId = setTimeout(() => controller.abort(new Error('timeout')), 120000);
+        const response = await fetch(`${resolvedBaseUrl}/v1/chat/completions`, {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            'Authorization': `Bearer ${apiKey}`
+          },
+          body: JSON.stringify(payload),
+          signal: controller.signal
+        }).finally(() => clearTimeout(timeoutId));
 
-      if (!response.ok) {
-        const errText = await response.text();
-        throw new Error(`API Error: ${response.status} ${errText}`);
-      }
+        const responseText = await response.text();
+        console.log(`[AIService] 收到响应, 状态码: ${response.status} ${response.statusText}`);
 
-      const data = await response.json();
-      const content = data.choices?.[0]?.message?.content || '';
-      
-      if (expectJson) {
-        // 尝试提取 JSON
-        const jsonMatch = content.match(/\{[\s\S]*\}/);
-        if (jsonMatch) {
-          try {
-            return JSON.parse(jsonMatch[0]);
-          } catch (e) {
-            console.error('JSON Parse Error:', e);
-            // Fallback: return raw content if parse fails? Or null?
-            // Let's return null to indicate failure
-            return null;
-          }
+        if (!response.ok) {
+          const requestError = new Error(`API Error ${response.status}`);
+          requestError.response = { status: response.status, data: responseText };
+          throw requestError;
         }
-        return null;
+
+        let data = {};
+        try {
+          data = responseText ? JSON.parse(responseText) : {};
+        } catch (parseError) {
+          throw new Error(`AI 返回了非 JSON 响应: ${parseError.message}`);
+        }
+        console.log(`[AIService] 成功解析响应 JSON，获取 choices`);
+        const content = data.choices?.[0]?.message?.content || '';
+        
+        if (expectJson) {
+          const jsonMatch = content.match(/\{[\s\S]*\}/);
+          if (jsonMatch) {
+            try {
+              const parsed = JSON.parse(jsonMatch[0]);
+              console.log(`[AIService] JSON 提取和解析成功`);
+              return parsed;
+            } catch (e) {
+              console.error('[AIService] JSON Parse Error:', e);
+              console.error('[AIService] 尝试解析的文本:', jsonMatch[0]);
+              return null;
+            }
+          }
+          console.warn(`[AIService] 未能在响应中找到 JSON 结构`);
+          return null;
+        }
+        
+        return content.trim();
+      } catch (e) {
+        const canRetry = attempt < MAX_RETRY_TIMES && !e.response && this.isRetryableRequestError(e);
+        if (canRetry) {
+          const retryWait = 1200 * (attempt + 1);
+          console.warn(`[AIService] 请求异常(${e.message})，${retryWait}ms 后重试(${attempt + 1}/${MAX_RETRY_TIMES})`);
+          await this.sleep(retryWait);
+          continue;
+        }
+
+        console.error('[AIService] AI 调用捕获到异常:');
+        if (e.response) {
+          console.error('  - Status:', e.response.status);
+          console.error('  - Data:', e.response.data);
+          throw new Error(`AI 调用失败: API Error ${e.response.status}`);
+        } else {
+          console.error('  - Name:', e.name);
+          console.error('  - Message:', e.message);
+          console.error('  - Stack:', e.stack);
+          throw new Error(`AI 调用失败: 网络请求失败 (${e.message})`);
+        }
       }
-      
-      return content.trim();
-    } catch (e) {
-      console.error('AI 调用失败:', e.message);
-      throw new Error(`AI 调用失败: ${e.message}`);
     }
   }
 }

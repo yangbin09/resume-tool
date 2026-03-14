@@ -4,6 +4,8 @@
 
 const fs = require('fs');
 const path = require('path');
+const pdfParse = require('pdf-parse');
+const mammoth = require('mammoth');
 const { execSync } = require('child_process');
 const { ConfigManager } = require('../patterns/singleton/ConfigManager');
 
@@ -28,9 +30,9 @@ class FileService {
   /**
    * 提取文件内容
    * @param {string} filePath - 文件路径
-   * @returns {string|null}
+   * @returns {Promise<string|null>}
    */
-  extractContent(filePath) {
+  async extractContent(filePath) {
     if (!filePath || !fs.existsSync(filePath)) return null;
     
     const ext = path.extname(filePath).toLowerCase();
@@ -40,11 +42,11 @@ class FileService {
     }
     
     if (ext === '.pdf') {
-      return this.extractPDF(filePath);
+      return await this.extractPDF(filePath);
     }
     
     if (ext === '.docx') {
-      return this.extractDOCX(filePath);
+      return await this.extractDOCX(filePath);
     }
     
     return null;
@@ -53,19 +55,13 @@ class FileService {
   /**
    * 提取 PDF 内容
    * @param {string} filePath
-   * @returns {string}
+   * @returns {Promise<string>}
    */
-  extractPDF(filePath) {
+  async extractPDF(filePath) {
     try {
-      const extractor = this.fileConfig.pdfExtractor;
-      if (!extractor) {
-        console.warn('PDF 提取器未配置');
-        return null;
-      }
-      return execSync(`python3 "${extractor}" "${filePath}" 2>/dev/null`, {
-        encoding: 'utf8',
-        maxBuffer: 10 * 1024 * 1024
-      }).trim();
+      const dataBuffer = fs.readFileSync(filePath);
+      const data = await pdfParse(dataBuffer);
+      return data.text ? data.text.trim() : null;
     } catch (e) {
       console.error('PDF 提取失败:', e.message);
       return null;
@@ -75,12 +71,12 @@ class FileService {
   /**
    * 提取 DOCX 内容
    * @param {string} filePath
-   * @returns {string}
+   * @returns {Promise<string>}
    */
-  extractDOCX(filePath) {
+  async extractDOCX(filePath) {
     try {
-      const script = `import docx;doc=docx.Document("${filePath.replace(/\\/g, '\\\\')}");""".join([p.text for p in doc.paragraphs])`;
-      return execSync(`python3 -c "${script}"`, { encoding: 'utf8' }).trim();
+      const result = await mammoth.extractRawText({ path: filePath });
+      return result.value ? result.value.trim() : null;
     } catch (e) {
       console.error('DOCX 提取失败:', e.message);
       return null;

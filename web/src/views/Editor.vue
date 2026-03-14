@@ -248,7 +248,7 @@
           <!-- 底部导航 -->
           <div class="wizard-footer">
             <el-button v-if="activeStep > 0" @click="activeStep--">上一步</el-button>
-            <el-button v-if="activeStep < 5" type="primary" @click="activeStep++">下一步</el-button>
+            <el-button v-if="activeStep < 5" type="primary" @click="activeStep++" :loading="loading" :disabled="loading">下一步</el-button>
             <el-button v-if="activeStep === 5" type="success" @click="handleFinalSave">保存并预览</el-button>
           </div>
         </el-card>
@@ -407,12 +407,22 @@ const loadData = async () => {
 const handleFileChange = async (file) => {
   const formData = new FormData()
   formData.append('file', file.raw)
+  loading.value = true
   try {
     const { data } = await axios.post('/api/upload', formData)
+    if (!data.content) {
+      ElMessage.warning('未能从文件中提取到文本，请尝试直接粘贴文本到下方输入框')
+      loading.value = false
+      return
+    }
     form.value.content = data.content
-    ElMessage.success('文件上传成功')
+    ElMessage.success('文件读取成功，正在进行智能解析...')
+    
+    // 自动触发智能解析
+    await handleAutoParse()
   } catch (e) {
-    ElMessage.error('文件上传失败: ' + e.response?.data?.error)
+    ElMessage.error('文件读取失败，请尝试直接粘贴文本到下方输入框: ' + (e.response?.data?.error || e.message))
+    loading.value = false
   }
 }
 
@@ -446,7 +456,7 @@ const handleAutoParse = async () => {
     ElMessage.success('解析完成，请检查并完善信息')
     activeStep.value = 1 // 跳转到第一步
   } catch (e) {
-    ElMessage.error('解析失败: ' + e.response?.data?.error)
+    ElMessage.error('解析失败: ' + (e.response?.data?.error || e.message))
   } finally {
     loading.value = false
   }
