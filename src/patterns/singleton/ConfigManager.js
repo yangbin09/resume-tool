@@ -12,7 +12,7 @@ class ConfigManager {
       return ConfigManager.instance;
     }
     this.config = null;
-    this.configPath = path.join(__dirname, '../../config.json');
+    this.configPath = path.join(__dirname, '../../../config.json');
     this.load();
     ConfigManager.instance = this;
   }

@@ -12,7 +12,7 @@ class TemplateFactory {
   // 加载模板
   loadTemplates() {
     try {
-      this.templates = require('../../utils/templates');
+      this.templates = require('../../../utils/templates');
     } catch (e) {
       this.templates = this.getDefaultTemplates();
     }

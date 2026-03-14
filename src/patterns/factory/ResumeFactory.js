@@ -14,7 +14,7 @@ class ResumeFactory {
   // 加载模板
   loadTemplates() {
     if (!this.templates) {
-      this.templates = require('../../utils/templates');
+      this.templates = require('../../../utils/templates');
     }
     return this.templates;
   }
@@ -22,7 +22,7 @@ class ResumeFactory {
   // 加载行业
   loadIndustries() {
     if (!this.industries) {
-      this.industries = require('../../utils/industries');
+      this.industries = require('../../../utils/industries');
     }
     return this.industries;
   }

@@ -67,12 +67,29 @@ app.get('/api/templates/:id', (req, res) => {
 
 // 获取行业列表
 app.get('/api/industries', (req, res) => {
-  const industries = require('./src/utils/industries');
+  const industries = require('./utils/industries');
   res.json(Object.entries(industries).map(([key, val]) => ({
     id: key,
     name: val.name,
     keywords: val.keywords
   })));
+});
+
+// 文件上传
+app.post('/api/upload', upload.single('file'), (req, res) => {
+  try {
+    if (!req.file) return res.status(400).json({ error: '没有文件上传' });
+    
+    // 保存文件
+    const savedPath = fileService.saveUpload(req.file.buffer, req.file.originalname);
+    
+    // 提取内容
+    const content = fileService.extractContent(savedPath);
+    
+    res.json({ success: true, path: savedPath, content: content || '' });
+  } catch (e) {
+    res.status(500).json({ error: e.message });
+  }
 });
 
 // 简历优化
@@ -149,7 +166,62 @@ app.post('/api/resume/diagnose', async (req, res) => {
   }
 });
 
-// 生成 PDF
+// Magic Write
+app.post('/api/ai/magic-write', async (req, res) => {
+  try {
+    const { content, action, industry } = req.body;
+    const result = await aiService.magicWrite(content, action, industry);
+    res.json({ success: true, result });
+  } catch (e) {
+    res.status(500).json({ error: e.message });
+  }
+});
+
+// JD Match
+app.post('/api/resume/jd-match', async (req, res) => {
+  try {
+    const { resumeData, jd } = req.body;
+    const analysis = await aiService.jdMatch(resumeData, jd);
+    res.json({ success: true, analysis });
+  } catch (e) {
+    res.status(500).json({ error: e.message });
+  }
+});
+
+// Export (PDF/Word/Markdown)
+app.post('/api/resume/export/:format', async (req, res) => {
+  try {
+    const { data, templateId } = req.body;
+    const format = req.params.format;
+    
+    // Check format
+    if (!['pdf', 'docx', 'md'].includes(format)) {
+      return res.status(400).json({ error: 'Unsupported format' });
+    }
+    
+    // Generate file
+    let filePath;
+    if (format === 'pdf') {
+       const html = pdfService.generateHTML(data, templateId || 1);
+       const filename = `resume_${Date.now()}.pdf`;
+       filePath = path.join(__dirname, 'output', filename); 
+       await pdfService.generatePDF(html, filePath);
+    } else if (format === 'docx') {
+       filePath = await fileService.generateDocx(data, templateId);
+    } else if (format === 'md') {
+       filePath = fileService.generateMarkdown(data);
+    }
+    
+    res.download(filePath, `resume.${format}`, (err) => {
+       // Optional: Delete file after download
+    });
+  } catch (e) {
+    console.error('Export error:', e);
+    res.status(500).json({ error: e.message });
+  }
+});
+
+// 生成 PDF (Legacy, by ID)
 app.post('/api/resume/:id/pdf', async (req, res) => {
   try {
     const resume = await db.getResume(parseInt(req.params.id));
@@ -199,60 +271,8 @@ app.get('/api/resumes', async (req, res) => {
   res.json(resumes);
 });
 
-// 获取单个简历
-app.get('/api/resumes/:id', async (req, res) => {
-  const resume = await db.getResume(parseInt(req.params.id));
-  if (!resume) {
-    return res.status(404).json({ error: '简历不存在' });
-  }
-  res.json(resume);
-});
-
-// 删除简历
-app.delete('/api/resumes/:id', async (req, res) => {
-  await db.deleteResume(parseInt(req.params.id));
-  res.json({ success: true });
-});
-
-// 获取统计
-app.get('/api/stats', async (req, res) => {
-  const stats = await db.getStats();
-  res.json(stats);
-});
-
-// 文件上传
-app.post('/api/upload', upload.single('file'), async (req, res) => {
-  try {
-    if (!req.file) {
-      return res.status(400).json({ error: '请上传文件' });
-    }
-    
-    const savedPath = fileService.saveUpload(req.file.buffer, req.file.originalname);
-    const content = fileService.extractContent(savedPath);
-    
-    // 清理临时文件
-    fileService.delete(savedPath);
-    
-    if (!content) {
-      return res.status(400).json({ error: '无法读取文件内容' });
-    }
-    
-    res.json({ success: true, content });
-  } catch (e) {
-    res.status(500).json({ error: e.message });
-  }
-});
-
-// 前端路由 fallback
-app.get('*', (req, res) => {
-  res.sendFile(path.join(__dirname, 'web/dist/index.html'));
-});
-
 // 启动服务器
 const PORT = config.get('server.port') || 3000;
 app.listen(PORT, () => {
-  console.log(`
-🚀 Resume Tool v2.0 已启动
-   本地: http://localhost:${PORT}
-  `);
+  console.log(`Server running at http://localhost:${PORT}`);
 });
